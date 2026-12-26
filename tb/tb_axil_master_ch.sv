@@ -218,45 +218,45 @@ module tb_axil_master_ch;
         check("MA result = 0x0400 after 8 identical samples", s_fir_out == 16'h0400);
 
         // -----------------------------------------------------------------
-        // T05: Threshold ABOVE thresh_hi=0x0E00
+        // T05: One high sample among low ones is noise, so no alarm
+        // Window mean = (7*0x0400 + 0x0F00) / 8 = 0x0560
         // -----------------------------------------------------------------
-        send_sample(16'h0800, 500);  // in-band warmup
-        send_sample(16'h0F00, 500);  // above thresh_hi
-        check("IRQ fires when sample above thresh_hi", s_irq_out);
-        check("dir_cross=0 for high trip",             !s_dir_cross);
+        send_sample(16'h0F00, 500);
+        check("Single spike above thresh_hi is filtered out", !s_irq_out && s_fir_out == 16'h0560);
 
         // -----------------------------------------------------------------
-        // T06: Threshold BELOW thresh_lo=0x0200
-        // From ST_TRIPPED_HI, comparator re-arms when sample < thresh_lo
+        // T06-T07: A sustained high level trips once the window fills
         // -----------------------------------------------------------------
-        send_sample(16'h0100, 500);
-        check("IRQ latched when sample below thresh_lo", s_irq_out);
-        check("dir_cross=1 for low trip",                s_dir_cross);
+        repeat(8) send_sample(16'h0F00, 500);
+        check("IRQ fires on a sustained level above thresh_hi", s_irq_out);
+        check("dir_cross=0 for high trip",                      !s_dir_cross);
 
         // -----------------------------------------------------------------
-        // T07: In-band sample — no new crossing
-        // From ST_TRIPPED_LO, re-arm by sending above thresh_hi
+        // T08-T09: Hysteresis. Between the limits the alarm holds, and it
+        // clears only when the filtered value drops below thresh_lo
         // -----------------------------------------------------------------
-        send_sample(16'h0F00, 500);  // re-arm
-        send_sample(16'h0800, 500);  // in-band
-        check("No low crossing when sample in-band", !s_dir_cross);
+        repeat(8) send_sample(16'h0800, 500);
+        check("IRQ holds between the two limits", s_irq_out);
+        repeat(8) send_sample(16'h0100, 500);
+        check("IRQ clears below thresh_lo", !s_irq_out);
 
         // -----------------------------------------------------------------
-        // T08: Runtime threshold update — lower thresh_hi to 0x0900
+        // T10-T11: Runtime threshold update, thresh_hi lowered to 0x0900
         // -----------------------------------------------------------------
+        repeat(8) send_sample(16'h0950, 500);
+        check("No IRQ at 0x0950 under the old limit", !s_irq_out);
         thresh_hi_in = 16'h0900;
-        send_sample(16'h0400, 500);  // in-band with new threshold
-        send_sample(16'h0950, 500);  // just above new thresh_hi
+        send_sample(16'h0950, 500);
         check("IRQ fires with updated thresh_hi=0x0900", s_irq_out);
         thresh_hi_in = 16'h0E00;
 
         // -----------------------------------------------------------------
-        // T09: Sequential property (background monitor result)
+        // Sequential property (background monitor result)
         // -----------------------------------------------------------------
         check("fir_valid and thresh_valid never same cycle", sequential_ok);
 
         // -----------------------------------------------------------------
-        // T10: Back-to-back samples — no dropped results
+        // Back-to-back samples — no dropped results
         // -----------------------------------------------------------------
         hit_count = 0;
         repeat(3) begin

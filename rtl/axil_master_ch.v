@@ -340,8 +340,9 @@ module axil_master_ch #(
                 end
 
                 ST_WR_TC_DIN: begin
+                    // Compare the filtered value, so one noisy sample can't raise the alarm
                     tc_awaddr <= TC_DATA_IN;
-                    tc_wdata  <= {{(32-DATA_WIDTH){1'b0}}, sample_lat};
+                    tc_wdata  <= {{(32-DATA_WIDTH){1'b0}}, fir_result};
                     tc_wstrb  <= 4'hF;
                     tc_bready <= 1'b1;
                     if (!tc_awvalid) begin

@@ -4,7 +4,7 @@
 // Round-Robin Channel Arbitrator for 3-Channel SPI ADC Pipeline
 //
 // Responsibilities:
-//   1. Sequences channels CH0 → CH1 → CH2 → CH0 continuously
+//   1. Starts one CH0 → CH1 → CH2 round every SAMPLE_DIV clocks
 //   2. Asserts the correct CS_N line per channel during SPI transactions
 //   3. Drives start/ch_sel into spi_adc_master_v2
 //   4. Forwards tagged sample_data + sample_valid to downstream pipeline
@@ -14,6 +14,8 @@
 //   One full acquisition cycle = CONVST + BUSY_WAIT + CS_SETUP + 16 SCLK
 //   cycles + CS_HOLD + DONE. The FSM idles between done and the next start
 //   for one pipeline cycle to allow registered outputs to settle.
+//   A round takes about 1,530 clocks. If SAMPLE_DIV is shorter than that,
+//   rounds simply run back to back.
 //
 // CS Routing:
 //   cs_n[0] → Channel 0 ADC
@@ -22,7 +24,9 @@
 //   All three deasserted (high) except during the active channel's shift phase.
 // =============================================================================
 
-module channel_mux_fsm (
+module channel_mux_fsm #(
+    parameter SAMPLE_DIV = 100_000   // clocks per round: 1 kHz per channel at 100 MHz
+)(
     input  wire        clk,
     input  wire        rst_n,
 
@@ -64,6 +68,8 @@ module channel_mux_fsm (
 
     reg [1:0] state;
     reg [1:0] ch_ptr;               // current channel pointer 0/1/2
+    reg [31:0] round_cnt;           // clocks since the last round fell due
+    reg        round_due;           // a new round may start
 
     // =========================================================================
     // CS_N Decode
@@ -98,6 +104,8 @@ module channel_mux_fsm (
             ch2_data   <= 16'b0;
             ch2_valid  <= 1'b0;
             current_ch <= 2'd0;
+            round_cnt  <= 32'd0;
+            round_due  <= 1'b1;
         end else begin
             // Default: clear single-cycle pulses
             spi_start  <= 1'b0;
@@ -111,7 +119,8 @@ module channel_mux_fsm (
                 // ST_IDLE: Issue start for current channel if enabled
                 // -----------------------------------------------------------------
                 ST_IDLE: begin
-                    if (enable) begin
+                    if (enable && (ch_ptr != 2'd0 || round_due)) begin
+                        if (ch_ptr == 2'd0) round_due <= 1'b0;
                         spi_ch_sel <= ch_ptr;
                         spi_start  <= 1'b1;
                         current_ch <= ch_ptr;
@@ -152,6 +161,14 @@ module channel_mux_fsm (
                 default: state <= ST_IDLE;
 
             endcase
+
+            // Round timer. Comes last so a new round due now is never lost.
+            if (round_cnt == SAMPLE_DIV - 1) begin
+                round_cnt <= 32'd0;
+                round_due <= 1'b1;
+            end else begin
+                round_cnt <= round_cnt + 32'd1;
+            end
         end
     end
 

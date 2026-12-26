@@ -4,7 +4,7 @@
 A fully on-fabric FPGA air quality monitoring system that acquires data from three analog
 gas/light sensors, processes it through dedicated hardware FIR filters and threshold
 comparators, and classifies alarm states in real-time — all without a microprocessor.
-Built on Zynq ZC702, verified across 54 tests.
+Built on Zynq ZC702. `make test` runs 42 self-checking tests in simulation.
 
 ---
 
@@ -23,17 +23,17 @@ Built on Zynq ZC702, verified across 54 tests.
 MQ-3 / MQ-135 / LDR  (Physical Sensors)
          |
   [spi_adc_master_v2]    12-bit hardware ADC, AD7606B SPI protocol,
-                         16-bit zero-padded output, 1kHz sampling @ 100MHz
+                         16-bit zero-padded output, 12.5MHz SCLK from the 100MHz clock
          |
-  [channel_mux_fsm]      Round-robin CH0→CH1→CH2, CS_N arbitration,
-                         deterministic per-channel tagging
+  [channel_mux_fsm]      Round-robin CH0→CH1→CH2, one round per 1 ms (1 kHz per channel),
+                         CS_N arbitration, per-channel tagging
          |
    ch0  ch1  ch2   [15:0]
          |
   [axil_master_ch] ×3    Per-channel AXI-Lite master (23-state FSM)
          |                Drives TWO slaves sequentially per sample:
          |                  1. axi_moving_avg  → 8-tap FIR noise filter
-         |                  2. thresh_comparator → alarm detection
+         |                  2. thresh_comparator → alarm detection on the filtered value
          |
   [dsp_core]             Cross-channel fusion engine
          |                - Leaky integrator baseline (no multipliers)
@@ -53,11 +53,14 @@ MQ-3 / MQ-135 / LDR  (Physical Sensors)
 
 | Phase | Module | Tests | Result |
 |-------|--------|-------|--------|
-| 1 | SPI Front-End | 19/19 | ✅ |
-| 2 | Per-Channel AXI Masters | 12/12 | ✅ |
+| 1 | Sampling rate (SPI + channel mux) | 4/4 | ✅ |
+| 2 | Per-Channel AXI Masters | 13/13 | ✅ |
 | 3 | DSP Core | 15/15 | ✅ |
-| 4 | Top-Level Integration | 8/8 | ✅ |
-| **Total** | | **54/54** | **✅** |
+| 4 | Top-Level Integration | 10/10 | ✅ |
+| **Total** | | **42/42** | **✅** |
+
+These are the tests in this repository, run with Icarus Verilog. The original 19-test SPI
+testbench (`tb_spi_frontend.sv`) is not checked in, so it is not counted.
 
 ---
 
@@ -67,9 +70,22 @@ MQ-3 / MQ-135 / LDR  (Physical Sensors)
 Strictly separates address and data phases to prevent single-cycle combinatorial
 deadlocks in the AXI-Lite handshake.
 
-**Multiplier-free baseline tracking** — `baseline = baseline - (baseline >> 6) + sample`.
-Pure shift-add leaky integrator, ~64-sample time constant. Zero DSP48 slices used.
-Handles MQ sensor warm-up drift automatically.
+**Multiplier-free baseline tracking** — `baseline = baseline - (baseline >> 16) + sample`.
+Pure shift-add leaky integrator with a 65,536-sample time constant, about 66 s at 1 kHz.
+Zero DSP48 slices used. Follows slow MQ sensor drift. Set by `LEAK_SHIFT` in `top.v`.
+
+What that choice costs:
+- A constant high reading is accepted as normal in the end. From 700 to 3700 counts, the alarm
+  holds for about 70 s.
+- A rise slower than about 31 counts per second never trips the alarm.
+- The baseline starts at zero, so it needs a minute or so after reset. Until then, a room that
+  already reads above 2048 counts raises an alarm.
+
+**Filtered alarm input**: the comparator sees the 8-sample average, not the raw reading.
+A single noisy sample can't trip it. A real step trips within 8 samples, or 8 ms.
+
+**Fixed sampling rate**: a round of CH0→CH1→CH2 starts every `SAMPLE_DIV` clocks, 100,000 by
+default. Before this the mux ran back to back, one round every 15.3 µs in simulation.
 
 **Atomic fusion trigger** — `ch_updated[2:0]` bitmask ensures fusion only evaluates
 when all 3 channels have fresh data. Cleared in the same clock cycle as `event_valid`
@@ -102,14 +118,14 @@ rtl/
   channel_mux_fsm.v      Phase 1 — Round-robin arbitrator
   axil_master_ch.v       Phase 2 — 23-state AXI-Lite master
   dsp_core.v             Phase 3 — Fusion engine + leaky integrator
-external/
   axi_moving_avg.v       8-tap FIR, DATA_WIDTH=16, 20-bit accumulator
   thresh_comparator.v    Hysteresis comparator, latched IRQ, auto-rearm
 tb/
-  tb_spi_frontend.sv     19 tests — SPI timing, data integrity, CS exclusivity
-  tb_axil_master_ch.sv   12 tests — AXI handshake, FIR output, dynamic thresholds
+  tb_sample_rate.sv      4 tests  — 1 kHz per channel, short divider
+  tb_axil_master_ch.sv   13 tests — AXI handshake, FIR output, spike rejection, hysteresis
   tb_dsp_core.sv         15 tests — Fusion logic, baseline, alarm classification
-  tb_top.sv              8 tests  — End-to-end pipeline
+  tb_top.sv              10 tests — End-to-end pipeline, alarm holds during a leak
+  clk_wiz_0_sim.v        Simulation stand-in for the clock IP
 constraints/
   top.xdc                ZC702 pin assignments — PMOD JA (SPI), PMOD JB (alarms)
 ```
@@ -162,11 +178,8 @@ chain uses only LUTs and FFs.
 Icarus Verilog (`iverilog -g2012`) + GTKWave, WSL Ubuntu
 
 ```bash
-# Run all phases
-iverilog -g2012 -o p1.out rtl/spi_adc_master_v2.v rtl/channel_mux_fsm.v tb/tb_spi_frontend.sv && vvp p1.out
-iverilog -g2012 -o p2.out external/axi_moving_avg.v external/thresh_comparator.v rtl/axil_master_ch.v tb/tb_axil_master_ch.sv && vvp p2.out
-iverilog -g2012 -o p3.out rtl/dsp_core.v tb/tb_dsp_core.sv && vvp p3.out
-iverilog -g2012 -o p4.out external/axi_moving_avg.v external/thresh_comparator.v rtl/spi_adc_master_v2.v rtl/channel_mux_fsm.v rtl/axil_master_ch.v rtl/dsp_core.v rtl/top.v tb/tb_top.sv && vvp p4.out
+make test            # all four testbenches
+make tb_top          # just one
 ```
 
 ---

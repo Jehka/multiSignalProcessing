@@ -15,7 +15,10 @@
 //        or add: assign rst_n_int = ~rst_n_btn; in this file)
 // =============================================================================
 
-module top (
+module top #(
+    parameter SAMPLE_DIV = 100_000,  // 100 MHz / 100,000 = 1 kHz per channel
+    parameter LEAK_SHIFT = 16        // baseline time constant: 2^16 samples, about 66 s at 1 kHz
+)(
     // 200MHz differential clock from ZC702 U18
     input  wire        sys_clk_p,
     input  wire        sys_clk_n,
@@ -101,7 +104,7 @@ module top (
     // =========================================================================
     // Channel Mux FSM
     // =========================================================================
-    channel_mux_fsm u_channel_mux (
+    channel_mux_fsm #(.SAMPLE_DIV(SAMPLE_DIV)) u_channel_mux (
         .clk(clk), .rst_n(rst_n_int),
         .enable(1'b1),
         .spi_start(spi_start), .spi_ch_sel(spi_ch_sel),
@@ -117,7 +120,7 @@ module top (
     // =========================================================================
     // DSP Core
     // =========================================================================
-    dsp_core #(.DATA_WIDTH(DATA_WIDTH), .LEAK_SHIFT(6)) u_dsp_core (
+    dsp_core #(.DATA_WIDTH(DATA_WIDTH), .LEAK_SHIFT(LEAK_SHIFT)) u_dsp_core (
         .clk(clk), .rst_n(rst_n_int),
         .ch0_fir_result(ch0_fir_result), .ch0_fir_valid(ch0_fir_valid),
         .ch0_thresh_irq(ch0_thresh_irq), .ch0_thresh_crossing(ch0_thresh_crossing),

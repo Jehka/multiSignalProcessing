@@ -11,3 +11,6 @@
 *.pb
 *.wdb
 .Xil/
+
+# make test
+build/
